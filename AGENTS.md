@@ -88,7 +88,7 @@ Nothing is bundled; no `persistentDirs`, no `backupCommand`.
 ## Pinned upstream
 
 - `docker.io/cloudron/base:6.0.1@sha256:7b1e729960c3ca312d26e886917ba89483241bba0219ff292858e10d9d5768ee`
-- Endurain `v0.20.1`, commit `f537651809e51a35799d95ef591c667b8596559f`, AGPL-3.0-or-later,
+- Endurain `v0.20.2`, commit `712b04ddbcb269109f72661637636251e396b3a5`, AGPL-3.0-or-later,
   from `https://github.com/endurain-project/endurain.git` (upstream moved from Codeberg in 0.19.3)
 - uv `0.12.24` (project-pinned), tarball sha256
   `b4dfaef47d491a7296981f8374a4595f55dbf84e8937c8ecd2983574d8bb3da6`

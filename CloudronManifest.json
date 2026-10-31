@@ -6,9 +6,9 @@
   "description": "file://DESCRIPTION.md",
   "changelog": "file://CHANGELOG.md",
   "icon": "file://logo.png",
-  "version": "0.2.1",
-  "upstreamVersion": "0.20.1",
-  "dockerImage": "ghcr.io/orcvole/endurain-cloudron@sha256:4cf618dd2602950b9049fcfa42e3b704b648ad0344f655f0bd48c3ac9799f31c",
+  "version": "0.2.2",
+  "upstreamVersion": "0.20.2",
+  "dockerImage": "ghcr.io/orcvole/endurain-cloudron@sha256:0047e626d2e03596e80893389692bcbfb7307ff3de00c1973d45b5f12ff3b3bf",
   "healthCheckPath": "/api/v1/public/server_settings",
   "httpPort": 8080,
   "addons": {

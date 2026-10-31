@@ -1,3 +1,8 @@
+[0.2.2]
+
+- Upstream Endurain 0.20.1 to 0.20.2. Recording pauses are no longer counted in GPX and TCX imports (a gap longer than 15 seconds, or three times the median sampling interval, splits the track), per-lap elevation gain and loss now add up to the activity total, missing altitude is no longer reported as 0 m, FIT imports without a GPS fix get the right timezone, a Strava export containing `.fit.gz` files now imports completely, notifications return a full UTC timestamp, and completing a fasting session no longer returns a 500. The activity summary now shows moving time as "Time" and elapsed time separately.
+- A request waiting on an exhausted database pool now fails after 30 seconds instead of 180, and upstream adds `GET /api/v1/health`, which checks the database. A request without the `X-Client-Type` header now gets a 400 naming the header instead of a 401. No security advisories are listed in the release notes, and no migration is mentioned.
+
 [0.2.1]
 
 - Email fix: on installs whose mail certificate carries no name that resolves inside the app's container (for example a wildcard for the primary domain whose public address does not accept mail connections), 0.2.0 left email disabled. The app now still connects to the mail server by its internal name and verifies the certificate against a name the certificate genuinely carries (the concrete name, or "my." under a wildcard). Certificate and hostname verification stay fully on. The boot log now says which host mail connects to and which name it verifies against, or that email is disabled and why. Installs where email already worked are unaffected.

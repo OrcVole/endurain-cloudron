@@ -15,8 +15,8 @@
 
 FROM docker.io/cloudron/base:6.0.1@sha256:7b1e729960c3ca312d26e886917ba89483241bba0219ff292858e10d9d5768ee AS builder
 
-ARG ENDURAIN_VERSION=0.20.1
-ARG ENDURAIN_COMMIT=f537651809e51a35799d95ef591c667b8596559f
+ARG ENDURAIN_VERSION=0.20.2
+ARG ENDURAIN_COMMIT=712b04ddbcb269109f72661637636251e396b3a5
 
 # Build-only OS packages. git/curl/ca-certificates/tar fetch and verify
 # upstream and the pinned uv release. The compiler toolchain mirrors
@@ -170,7 +170,7 @@ RUN test -s /app/code/frontend-dist/index.html \
 # Runtime stage.
 FROM docker.io/cloudron/base:6.0.1@sha256:7b1e729960c3ca312d26e886917ba89483241bba0219ff292858e10d9d5768ee
 
-ARG ENDURAIN_VERSION=0.20.1
+ARG ENDURAIN_VERSION=0.20.2
 ENV ENDURAIN_VERSION=${ENDURAIN_VERSION}
 
 # Package revision, baked in so a RUNNING container can say which build it
