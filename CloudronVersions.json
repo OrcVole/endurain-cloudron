@@ -357,6 +357,57 @@
             "creationDate": "Sat, 31 Oct 2026 11:43:34 GMT",
             "ts": 1793447014000,
             "publishState": "published"
+        },
+        "0.3.0": {
+            "manifest": {
+                "id": "io.github.orcvole.endurain",
+                "title": "Endurain",
+                "author": "OrcVole",
+                "tagline": "Self-hosted fitness tracking for endurance sports",
+                "description": "<upstream>0.21.2</upstream>\n\nEndurain is a self-hosted fitness tracking platform for endurance sports: running,\ncycling, hiking, swimming, gym work and more. Upload activities as FIT, GPX or TCX\nfiles, sync automatically from Strava and Garmin Connect, follow other users, track\nbody composition and health data, and keep every GPS track and heart-rate stream on\nyour own server.\n\nThis package runs Endurain on Cloudron with:\n\n- PostgreSQL, Redis and outgoing email provided by Cloudron addons, so backups and\n  updates are handled by the platform.\n- Optional Cloudron single sign-on through Endurain's native OpenID Connect support.\n  Local accounts keep working either way.\n- The first administrator is created on first run with a generated password, before the\n  app ever serves a request, so there is no default password and no setup token to find\n  (see the post-install message).\n- Long-lived API keys (an Endurain feature since 0.18.0) let devices and apps such as\n  Gadgetbridge, OpenTracks or FitoTrack upload activities directly to your instance.\n\nEndurain is developed by the Endurain project (<https://endurain.com>), licensed\nAGPL-3.0-or-later. This is an unofficial community package; \"Endurain\" is a registered\ntrademark of its author, used here nominatively for a free, non-commercial community\npackage in line with the project's trademark policy.\n",
+                "changelog": "- Upstream Endurain 0.20.2 to 0.21.2 (three releases: 0.21.0, 0.21.1, 0.21.2; 0.21.1 repairs a failed upgrade from 0.20.x that 0.21.0 could leave half done, so this package does not target 0.21.0). Account security, an audit trail, UUID ids everywhere and a reviewed API. Security: GHSA-73mj-fx3v-9h99 (Medium): user endpoints exposed every account's email and admin status to any signed-in user. GHSA-7cwv-fj44-27vx (Medium): activity laps ignored the hide_hr, hide_power and hide_cadence privacy flags on public and non-owner reads. The release also lists broad hardening (lockout per client and account, session control, single sign-on checks, upload limits).\n- WARNING, one-way migration, and larger than 0.2.0's: the first start on 0.21 converts every integer id to a UUID, re-encodes every stored image to strip metadata (the originals are replaced), moves stored files to a new layout and renames them, and ends every session. None of it can be undone by downgrading: restoring the backup Cloudron takes before an update (database and `/app/data`) is the only way back to 0.20. Back up first. The app is unhealthy for a while after the update while this runs; that is expected. Upstream recommends running `VACUUM (ANALYZE)` on the database afterwards.\n- The update refuses to start, and changes nothing, if Endurain 0.20's own data migrations (1 to 6 and 8 to 10) have not all finished on an install that holds users: the log says so in a line starting `==> [precheck]`. If that happens, install the previous package version, let it run until the migrations are done, then update again.\n- ACTION REQUIRED for everyone: everyone signs in again once. API keys keep working, and keys that had no expiry now expire 365 days after the update. The mobile app must be 0.11.0 or newer. The API changed throughout (UUID ids, renamed scopes and routes, background jobs read at `/jobs/{id}`): third-party clients and scripts, including Gadgetbridge, OpenTracks and FitoTrack, must support Endurain 0.21 before you update. The upload route `/api/v1/activities/upload` keeps its path. Profile archives exported before 0.21 cannot be imported: export again after updating. An account that has not signed in since before Endurain 0.16.0 cannot sign in with its password: reset it by email.\n- Single sign-on: Endurain 0.21 adds a server setting that decides whether a first sign-in through single sign-on may create an account, and switches it off on every existing install. This package switches it on once, on new installs and on the first start of this version, so a Cloudron user without an account can still sign in as before; you can turn it off in Settings and it stays off. Accounts already linked to Cloudron are unaffected. The provider's other new options (link by email, sync email) are left as the upgrade set them on an existing install: link by email stays on there, as in 0.20. A new install gets a \"Cloudron\" provider that does not link by email (a first sign-in whose address matches an existing account is not joined to it; link it from Settings instead) and does copy the address Cloudron verifies on each sign-in. Upstream now refuses a sign-in whose address the provider does not mark as verified.\n- First administrator: Endurain 0.21 no longer creates an `admin` account with a known password, and offers a one-time setup token in the log instead. This package still creates the `admin` account itself on a new install, with a generated password in `/app/data/.secrets/admin-initial-password`, as before, so the post-install steps are unchanged. Its email address is the placeholder `admin@endurain.example` (not a mailbox): change it in your profile to receive password-reset mail.\n- Packaging: the provisioning script follows 0.21 (it starts the application's platform the way upstream's own recovery commands do, and commits its own changes); the health check path is now `/api/v1/public/server-settings` (renamed upstream); the build tool uv 0.12.24 to 0.13.9 as upstream requires. Base image cloudron/base 6.0.2 (Ubuntu security updates). The builder-only Node.js (24.22.1) and the bundled Python (3.13.13) are unchanged.\n- Coming in Endurain 0.22: the SMTP_* mail variables, which this package still sets from the Cloudron mail addon, are deprecated; upstream will refuse to start while they are set. This package will need a further update before 0.22.\n",
+                "icon": "file://logo.png",
+                "version": "0.3.0",
+                "upstreamVersion": "0.21.2",
+                "dockerImage": "ghcr.io/orcvole/endurain-cloudron@sha256:8a716f81b85f98588a5122abdbd7949e09f9a010e74850755f61299b8fdfddc4",
+                "healthCheckPath": "/api/v1/public/server-settings",
+                "httpPort": 8080,
+                "addons": {
+                    "localstorage": {},
+                    "postgresql": {},
+                    "redis": {},
+                    "sendmail": {},
+                    "oidc": {
+                        "loginRedirectUri": "/api/v1/public/idp/callback/cloudron"
+                    }
+                },
+                "optionalSso": true,
+                "memoryLimit": 1610612736,
+                "configurePath": "/",
+                "postInstallMessage": "## First steps\n\n1. Sign in with username `admin`. The initial password was generated during\n   installation and stored in `/app/data/.secrets/admin-initial-password`; open it\n   with the Cloudron File manager (Files, `.secrets`, `admin-initial-password`).\n2. Change that password immediately in Endurain under Settings, then delete the file.\n   The account's email address is the placeholder `admin@endurain.example`, which is not a\n   mailbox: change it in your profile if you want password-reset mail.\n\n<sso>\nCloudron single sign-on is wired into Endurain's own OpenID Connect login: use the\n\"Cloudron\" button on the login page. Accounts created through SSO start as standard\nusers; promote them from the admin account if needed. The `admin` account itself stays\nlocal.\n</sso>\n`<nosso>`\nThis installation has single sign-on turned off, so Endurain manages its own accounts:\nsign in with the `admin` account above and add users inside the app. Turning single\nsign-on on later, from the app's Single Sign-On settings in Cloudron, adds a \"Cloudron\"\nbutton to the login page and leaves existing local accounts working.\n</nosso>\n\n## Devices and apps\n\nEndurain accepts FIT, GPX and TCX uploads. For automatic upload from Gadgetbridge,\nOpenTracks, FitoTrack and similar, create an API key in Endurain (Settings, API keys)\nand point the app at:\n\n`$CLOUDRON-APP-ORIGIN/api/v1/activities/upload`\n\nwith the key in the `X-API-Key` header; that endpoint needs no other header. The route\nchanged in Endurain 0.20: **every device client must be re-pointed from the old\n`/api/v1/activities/create/upload` to this one**, and some companion apps may not know the new route\nyet. The upload now answers `202` and imports in the background. Clients\nthat sign in to the wider JSON API (rather than using an API key) must send\n`X-Client-Type: mobile` on their requests, including login.\n\n## Importing from the server's disk\n\nBulk and Strava-export imports from disk now use one folder per user, in the Cloudron File manager\nunder `storage/activity_files/bulk_import/<user id>/` (Strava exports: `.../strava_import/<user id>/`),\nor upload the archive on Endurain's Import page. Files left in the old, shared `bulk_import` folder\nare no longer picked up: move them.\n\n## Integrations\n\nStrava and Garmin Connect are linked per user under Settings. Strava requires each\nuser to register their own (free) Strava API application; the values are stored\nencrypted. Reverse geocoding uses the public Nominatim service by default and the map\ntile server is configurable by the admin in Server settings.\n",
+                "manifestVersion": 2,
+                "minBoxVersion": "9.1.0",
+                "packagerName": "OrcVole",
+                "packagerUrl": "https://github.com/OrcVole/endurain-cloudron",
+                "contactEmail": "Most+github@OrcadianVole.com",
+                "website": "https://endurain.com",
+                "documentationUrl": "https://docs.endurain.com",
+                "iconUrl": "https://raw.githubusercontent.com/OrcVole/endurain-cloudron/main/logo.png",
+                "tags": [
+                    "fitness",
+                    "tracking",
+                    "health",
+                    "gpx",
+                    "strava",
+                    "garmin"
+                ],
+                "mediaLinks": [
+                    "https://raw.githubusercontent.com/OrcVole/endurain-cloudron/main/docs/screenshot.png"
+                ]
+            },
+            "creationDate": "Wed, 09 Dec 2026 12:18:31 GMT",
+            "ts": 1796818711000,
+            "publishState": "published"
         }
     }
 }

@@ -3,28 +3,48 @@
 
 Invoked by start.sh as the cloudron user, after ``alembic upgrade head`` and
 before uvicorn is started, with ``PYTHONPATH`` set to the backend's ``app``
-directory so it can import the application's own modules directly (the same
-convention ``[tool.pytest.ini_options] pythonpath = ["app"]`` uses for tests).
+directory so it can import the application's own modules directly.
+
+Since Endurain 0.21 the application is built on a platform substrate (audit,
+events, a shared state store) that its services expect to be running, and its
+persistence functions only stage changes: the caller commits. Upstream's own
+recovery commands (``backend/app/cli.py``) show the supported way to do work
+outside the API process: validate the environment, start the platform, open an
+audit context, do the work, commit, shut the platform down. This script follows
+that skeleton and reuses ``cli._start_platform`` for the middle step, so a
+change to the platform's start-up follows the package without a copy to keep in
+step.
 
 Two independent parts, run in this order:
 
-Part 1, admin neutralisation (first run only, marker-guarded). Upstream's
-first database migration seeds a live ``admin`` / ``admin`` account, which is
-public knowledge from the moment the schema exists. Before the application
-ever serves a request, this part finds that seeded account, generates a
-random password, and hashes and stores it exactly the way the application
-itself would (``auth.password_hasher`` and ``auth.credentials.crud``). Any
-failure here on first run is fatal: an install that failed loudly is a better
-outcome than one that came up quietly serving ``admin`` / ``admin`` (ADR
-0003).
+Part 1, the first administrator (every boot, a no-op once any user exists).
+Endurain 0.21 no longer seeds an ``admin`` / ``admin`` account. A fresh install
+holds no user, and upstream's way in is a one-time setup token printed in the
+log. On Cloudron that is the wrong path: the log is not where an operator looks
+after the install, and the token expires in 24 hours. Instead, when no user
+exists, this part creates the administrator itself through upstream's own
+service (``stage_first_admin``: the same code the onboarding page runs, so the
+account, its default data and its audit row are exactly what onboarding would
+make), with a random password from upstream's own generator (so the
+administrator password policy is met by construction). The password is written
+to ``/app/data/.secrets/admin-initial-password`` BEFORE the account is
+committed, so a failure can never leave a committed password that exists
+nowhere readable. Any failure here is fatal: an install that failed loudly is a
+better outcome than one that came up with no way in (ADR 0003).
 
-Part 2, Cloudron OIDC identity-provider sync (every boot, fail-soft). When
-the platform's ``oidc`` addon is configured, this part upserts an identity
-provider record under the fixed slug ``cloudron`` from the addon's
+An install updated from an earlier package version already has its users; this
+part then only keeps the old safety net: if the publicly known seeded password
+``admin`` still opens an ``admin`` account (a database restored to a point
+before the package neutralised it), it is replaced.
+
+Part 2, Cloudron OIDC identity-provider sync (every boot, fail-soft). When the
+platform's ``oidc`` addon is configured, this part creates or refreshes an
+identity provider under the fixed slug ``cloudron`` from the addon's
 environment variables, so that Cloudron single sign-on feeds Endurain's own
-OpenID Connect login rather than sitting in front of it (ADR 0002). This part
-never aborts the boot: a problem here should not stop local-account users
-from logging in, so every failure is logged loudly and swallowed.
+OpenID Connect login rather than sitting in front of it (ADR 0002). It also
+switches on the server settings the login page needs (see ``_enable_sso``). This part never
+aborts the boot: a problem here should not stop local-account users from
+logging in, so every failure is logged loudly and swallowed.
 
 Neither part ever prints a secret value; every log line carries the
 "==> [provision]" prefix used across this package's boot sequence.
@@ -33,7 +53,6 @@ Neither part ever prints a secret value; every log line carries the
 from __future__ import annotations
 
 import os
-import secrets
 import sys
 from pathlib import Path
 
@@ -41,66 +60,54 @@ from pathlib import Path
 # backend/app (see start.sh's provisioning step).
 import sqlalchemy  # noqa: E402
 
-import modules.auth.credentials.crud as auth_credentials_crud  # noqa: E402
+import cli as endurain_cli  # noqa: E402  (upstream's recovery CLI: its platform start-up is reused)
+import core.config as core_config  # noqa: E402
+import core.logger as core_logger  # noqa: E402
+import core.database as core_database  # noqa: E402
+import jasil.audit as jasil_audit  # noqa: E402
+import jasil.lifecycle as jasil_lifecycle  # noqa: E402
+import migrations.startup as migrations_startup  # noqa: E402
+import modules.auth.credentials.integration_service as credentials_integration  # noqa: E402
 import modules.auth.identity_providers.crud as idp_crud  # noqa: E402
 import modules.auth.identity_providers.schema as idp_schema  # noqa: E402
-import modules.auth._internal.password_hasher as auth_password_hasher  # noqa: E402
-import core.database as core_database  # noqa: E402
-import modules.users.users.crud as users_crud  # noqa: E402
+import modules.server_settings.integration_service as server_settings_integration  # noqa: E402
 import modules.server_settings.models as server_settings_models  # noqa: E402
+import modules.users.users.integration_service as users_integration  # noqa: E402
 import modules.users.users.schema as users_schema  # noqa: E402
 
 SECRETS_DIR = Path("/app/data/.secrets")
 MARKER_PATH = SECRETS_DIR / ".admin-provisioned"
 PASSWORD_FILE_PATH = SECRETS_DIR / "admin-initial-password"
+# Written once the two server settings below have been switched on, so a later change
+# an administrator makes in the settings page stands (the same rule as sso_enabled).
+SSO_SETTINGS_MARKER_PATH = SECRETS_DIR / ".sso-settings-enabled"
 
-SEEDED_ADMIN_USERNAME = "admin"
-# Upstream's first migration seeds this password; it is public knowledge, not
-# a secret, and is used only to detect that the seeded credential is still live.
-SEEDED_ADMIN_PASSWORD = "admin"
+ADMIN_USERNAME = "admin"
+ADMIN_NAME = "Administrator"
+# A documentation-only domain (RFC 2606): the first administrator's address is not a mailbox. It is
+# deliberately not an address a Cloudron user could hold, and the new provider does not link by email
+# (see _sync_cloudron_identity_provider), so no single sign-on identity can join this account by
+# presenting the same address. The administrator can change it in their profile.
+ADMIN_EMAIL = "admin@endurain.example"
+# Upstream's pre-0.21 first migration seeded this password; it is public knowledge, not a secret,
+# and is used only to detect that the old seeded credential is still live.
+LEGACY_SEEDED_PASSWORD = "admin"
 CLOUDRON_IDP_SLUG = "cloudron"
 CLOUDRON_IDP_NAME = "Cloudron"
 _WELL_KNOWN_SUFFIX = "/.well-known/openid-configuration"
-
-
-def _import_all_models() -> None:
-    """Import every ORM model so the SQLAlchemy registry resolves completely.
-
-    SQLAlchemy configures a mapper lazily, on first use, and resolves the
-    string targets of its ``relationship()`` declarations against the class
-    registry at that moment, so querying a user from a process that imported
-    only the modules this script names directly can raise
-    ``InvalidRequestError: failed to locate a name``. The application never
-    hits this because ``main.py`` transitively imports the whole model tree.
-
-    Since 0.20 upstream registers models through ``model_registry``, which
-    ``backend/app/alembic/env.py`` (line 25) calls the same way. Keep the two
-    in step at version bumps.
-    """
-    import model_registry
-
-    model_registry.import_all_models()
 
 
 def _log(message: str) -> None:
     """Print a single provisioning log line with the package-wide prefix.
 
     Writes straight to stdout (flushed immediately) rather than through the
-    application's own logger, which is only configured by
-    ``core.logger.setup_main_logger()`` inside ``create_app()`` and is not
-    set up in this standalone script.
+    application's own logger.
     """
     print(f"==> [provision] {message}", flush=True)
 
 
 def _write_marker(marker: Path) -> None:
-    """Create the first-run marker so admin neutralisation never re-runs.
-
-    The marker is what future boots check, not whether the current password
-    still looks like a generated one, so an operator who deliberately
-    changes the admin password back to something that happens to collide is
-    never silently overwritten.
-    """
+    """Create a marker file (mode 0600) so a one-time step never re-runs."""
     marker.touch(exist_ok=True)
     os.chmod(marker, 0o600)
 
@@ -120,128 +127,92 @@ def _write_initial_password_file(password: str) -> None:
     os.chmod(PASSWORD_FILE_PATH, 0o600)
 
 
-def _neutralise_seeded_admin() -> None:
-    """Part 1: generate a fresh password for the seeded admin account.
+def _audit_context():
+    """Open the audit context for work done outside a request, as upstream's own CLI does."""
+    return jasil_audit.audit_context(actor_type=jasil_audit.ActorType.SYSTEM, source=jasil_audit.Source.CLI)
 
-    The question asked on every boot is the only one that settles the
-    matter: does the publicly known seeded password still open the seeded
-    account? If it does, it is replaced, whatever the marker file says and
-    whatever the account's access level claims.
 
-    The marker still exists, but its job is narrower than it looks. It
-    records that provisioning has run, so an ordinary boot that finds
-    nothing to do stays quiet; it is deliberately NOT trusted as proof that
-    the credential is safe. That distinction matters because the marker
-    lives on the data volume while the fact it would be vouching for lives
-    in the database, and those are separate persistence domains: a database
-    restored to a point before neutralisation, or an addon reprovisioned
-    behind an existing volume, would leave a stale marker asserting that
-    ``admin`` / ``admin`` had been dealt with when it had not. Asking the
-    database directly costs one query per boot and cannot go stale.
+def _create_first_admin() -> None:
+    """Part 1a: create the first administrator when no user exists.
 
-    Any exception here is fatal: it is printed loudly (by exception type
-    only, following ``core.logger``'s own convention of never logging a raw
-    exception message, since those can embed bound SQL parameter values)
-    and the process exits non-zero so start.sh's ``set -e`` aborts the boot
-    rather than serving with ``admin`` / ``admin`` still live. That
-    includes a failure of the password check itself, which must never be
-    allowed to fail closed into "nothing to neutralise".
+    Raises:
+        Exception: Anything at all; the caller turns it into a fatal exit.
     """
-    marker_present = MARKER_PATH.exists()
+    # The audit trail (and the rest of the platform substrate) is created by the application's own start-up
+    # step, AFTER alembic and before the port opens: on a new database its tables do not exist yet, and
+    # staging the administrator's audit row needs them. Run the same idempotent step here, under the same
+    # migration lock, so the order is the one the application itself uses (it finds the schema current and
+    # does nothing more when it starts). The data migrations stay with the application.
+    with migrations_startup.migration_lock():
+        migrations_startup.bootstrap_substrate_schema(core_database.engine)
+    with core_database.SessionLocal() as db:
+        server_settings = server_settings_integration.get_server_settings(db)
+        password = credentials_integration.generate_password_for_access_type(
+            server_settings, users_schema.UserAccessType.ADMIN.value
+        )
+        # The password is recorded BEFORE the account is committed. If the file write fails, nothing
+        # is committed and the boot aborts. If the commit fails, the file names a password that was
+        # never set, and the next boot (still no user) generates and writes another over it.
+        _write_initial_password_file(password)
+        with _audit_context():
+            users_integration.stage_first_admin(
+                users_schema.FirstAdminCreate(
+                    name=ADMIN_NAME, username=ADMIN_USERNAME, email=ADMIN_EMAIL, password=password
+                ),
+                db,
+            )
+        db.commit()
+    _write_marker(MARKER_PATH)
+    _log(f"created the first administrator '{ADMIN_USERNAME}' with a generated password; see {PASSWORD_FILE_PATH}")
 
+
+def _replace_live_legacy_seed() -> None:
+    """Part 1b: replace the pre-0.21 seeded ``admin`` / ``admin`` credential if it is somehow live.
+
+    The question asked on every boot is the only one that settles the matter: does the publicly known
+    seeded password still open an ``admin`` account? If it does, it is replaced, whatever the marker
+    says. Asking the database directly costs one query and cannot go stale (a marker lives on the data
+    volume, the credential in the database, and a restore can part them).
+    """
+    with core_database.SessionLocal() as db:
+        admin_user = users_integration.get_user_by_username(ADMIN_USERNAME, db)
+        if admin_user is None:
+            return
+        credential = credentials_integration.get_credential(admin_user.id, db)
+        if credential is None:
+            return
+        hasher = credentials_integration.get_password_hasher()
+        if not hasher.verify_password(LEGACY_SEEDED_PASSWORD, credential.password_hash):
+            return
+        server_settings = server_settings_integration.get_server_settings(db)
+        new_password = credentials_integration.generate_password_for_access_type(
+            server_settings, users_schema.UserAccessType.ADMIN.value
+        )
+        _write_initial_password_file(new_password)
+        credentials_integration.set_local_password_hash(
+            admin_user.id, hasher.hash_password(new_password), db, change_required=False
+        )
+        db.commit()
+    _write_marker(MARKER_PATH)
+    _log(
+        f"the old seeded '{ADMIN_USERNAME}' password was live; replaced it with a generated password; "
+        f"see {PASSWORD_FILE_PATH}"
+    )
+
+
+def _ensure_first_admin() -> None:
+    """Part 1: fatal on any failure; a no-op once a user exists (apart from the legacy-seed check)."""
     try:
         with core_database.SessionLocal() as db:
-            admin_user = users_crud.get_user_by_username(SEEDED_ADMIN_USERNAME, db)
-
-            # normalize_access_type() is upstream's own helper, and it is
-            # required rather than decorative: UsersRead carries
-            # access_type as the plain string "admin", while
-            # UserAccessType is a bare Enum (not a StrEnum), so a direct
-            # `!=` against the enum member is ALWAYS true. Comparing
-            # directly made this branch silently conclude there was no
-            # seeded admin, write the marker, and leave admin/admin live
-            # for good (found by smoke test, 2026-08-01).
-            is_admin = admin_user is not None and (
-                users_schema.normalize_access_type(admin_user.access_type)
-                == users_schema.UserAccessType.ADMIN.value
-            )
-
-            # The actual trigger. Not "does this account look like the
-            # seeded one", which is a proxy and was already wrong once, but
-            # "does the seeded credential still work", which is the thing
-            # that would harm the operator if left true. Verified with the
-            # application's own hasher, so it stays correct if upstream
-            # changes its hashing scheme, and it reports False for an
-            # SSO-only account with no local credential row.
-            seeded_password_works = False
-            if admin_user is not None:
-                credential = auth_credentials_crud.get_credential(admin_user.id, db)
-                if credential is not None:
-                    seeded_password_works = auth_password_hasher.get_password_hasher(
-                    ).verify_password(SEEDED_ADMIN_PASSWORD, credential.password_hash)
-
-            if not seeded_password_works:
-                if not marker_present:
-                    # First run for this volume, and the seeded credential
-                    # is already gone. Either the operator got there first
-                    # or upstream stopped seeding it. Nothing to do, and
-                    # deliberately nothing clobbered: an admin account whose
-                    # password is already something else is the operator's,
-                    # and resetting it would lock them out of their own app.
-                    _log(
-                        f"the seeded '{SEEDED_ADMIN_USERNAME}' password is not in use"
-                        + (
-                            "; leaving the existing admin account untouched"
-                            if is_admin
-                            else " and no seeded admin account is present"
-                        )
-                        + "; nothing to neutralise"
-                    )
-                    _write_marker(MARKER_PATH)
-                return
-
-            if marker_present:
-                # The marker says this was handled, and the database
-                # disagrees. Say so plainly rather than fixing it quietly:
-                # the likely causes (a restore that reunited an old volume
-                # with a rolled-back database, or someone setting the
-                # password back to the default) are both things an operator
-                # should know happened.
-                _log(
-                    f"the seeded '{SEEDED_ADMIN_USERNAME}' password is live again despite an "
-                    "earlier neutralisation; replacing it and rewriting the password file"
-                )
-
-            new_password = secrets.token_urlsafe(24)
-            password_hasher = auth_password_hasher.get_password_hasher()
-            password_hash = password_hasher.hash_password(new_password)
-
-            # Record the password for the operator BEFORE it becomes the
-            # account's real password. upsert_password_hash() commits on the
-            # spot, so writing the file afterwards would leave one failure
-            # mode that locks the operator out of their own installation: a
-            # committed password that no longer exists anywhere readable.
-            # In this order the two failure modes are both recoverable. If
-            # the file write fails, the boot aborts with the seeded
-            # credential still in place, which is bad but obvious and
-            # fixable. If the commit then fails, the file names a password
-            # that was never set, and the next boot finds the seeded
-            # credential still live, regenerates, and overwrites it.
-            _write_initial_password_file(new_password)
-
-            # Same write path the application itself uses for a local
-            # password change: matches column names and updated_at
-            # semantics (server-side onupdate=func.now() on the
-            # users_local_credentials row) exactly.
-            auth_credentials_crud.upsert_password_hash(admin_user.id, password_hash, db)
-
-        _write_marker(MARKER_PATH)
-        _log(
-            f"neutralised the seeded '{SEEDED_ADMIN_USERNAME}' account with a generated "
-            f"password; see {PASSWORD_FILE_PATH}"
-        )
+            any_user = users_integration.any_user_exists(db)
+        if not any_user:
+            _create_first_admin()
+            return
+        _replace_live_legacy_seed()
+        if not MARKER_PATH.exists():
+            _write_marker(MARKER_PATH)
     except Exception as exc:  # noqa: BLE001 - deliberately broad: any failure here is fatal
-        _log(f"FATAL: admin neutralisation failed: {type(exc).__name__}")
+        _log(f"FATAL: first administrator provisioning failed: {type(exc).__name__}")
         sys.exit(1)
 
 
@@ -258,8 +229,49 @@ def _strip_well_known_suffix(url: str) -> str:
     return url
 
 
+def _enable_sso(db, provider_created: bool) -> None:
+    """Switch on what the login page needs for Cloudron single sign-on, without overriding later choices.
+
+    Two singleton-row columns of the server settings, both defaulting to false:
+
+    * ``sso_enabled``: whether the page draws an SSO button at all. Switched on only on the boot that CREATES
+      the provider, so it happens when SSO first becomes available and never again; an administrator who
+      later turns SSO off stays off, which re-asserting it every boot would silently undo.
+    * ``signup_sso_enabled`` (new in Endurain 0.21): whether a first single sign-on sign-in may CREATE an
+      account. The 0.21 migration leaves it false on every existing install, so without this a Cloudron user
+      who has no account yet could no longer sign in after the update. Accounts already linked are unaffected
+      either way. Switched on ONCE, guarded by a marker file: on a new install on the boot that creates the
+      provider, on an update from an earlier package version on the first boot of the new version (the marker
+      does not exist yet). An administrator who turns it off afterwards keeps it off.
+
+    Written as direct column updates rather than through the settings service, which re-encrypts
+    ``tileserver_api_key`` on every call (the read schema carries the stored ciphertext, so a round trip
+    would double-encrypt a key an operator had already set). Booleans only, no side effects.
+    ``local_login_enabled`` is deliberately left alone, so the generated admin account keeps working.
+    """
+    need_signup = not SSO_SETTINGS_MARKER_PATH.exists()
+    if not (provider_created or need_signup):
+        return
+    row = db.execute(sqlalchemy.select(server_settings_models.ServerSettings)).scalars().first()
+    if row is None:
+        _log("no server settings row yet; SSO settings left as they are")
+        return
+    changed = []
+    if provider_created and not row.sso_enabled:
+        row.sso_enabled = True
+        changed.append("sso_enabled")
+    if need_signup and not row.signup_sso_enabled:
+        row.signup_sso_enabled = True
+        changed.append("signup_sso_enabled")
+    db.commit()
+    if need_signup:
+        _write_marker(SSO_SETTINGS_MARKER_PATH)
+    if changed:
+        _log(f"enabled {', '.join(changed)} in server settings; the login page will offer the Cloudron button")
+
+
 def _sync_cloudron_identity_provider() -> None:
-    """Part 2: upsert or disable the 'cloudron' identity provider.
+    """Part 2: create, refresh or disable the 'cloudron' identity provider.
 
     Every boot, fail-soft. Never raises and never calls ``sys.exit``: any
     problem is logged loudly and swallowed so a misconfigured or briefly
@@ -269,13 +281,17 @@ def _sync_cloudron_identity_provider() -> None:
     The env vars read here are the Cloudron oidc addon's documented set
     (CLOUDRON_OIDC_ISSUER, _DISCOVERY_URL, _AUTH_ENDPOINT, _TOKEN_ENDPOINT,
     _KEYS_ENDPOINT, _PROFILE_ENDPOINT, _CLIENT_ID, _CLIENT_SECRET). They
-    are mapped directly onto the IdentityProvider model's own
-    issuer_url/authorization_endpoint/token_endpoint/userinfo_endpoint/
-    jwks_uri/client_id fields; auth/identity_providers/crud.py encrypts
-    client_id and client_secret with the same Fernet key used everywhere
-    else (core.cryptography.encrypt_token_fernet) before they are ever
-    written to the database, exactly as it does for an operator-configured
-    identity provider entered through the admin UI.
+    are mapped onto the IdentityProvider model's issuer_url/
+    authorization_endpoint/token_endpoint/userinfo_endpoint/client_id
+    fields; the crud layer encrypts client_id and client_secret with the
+    same Fernet key used everywhere else before they are ever written to
+    the database, exactly as it does for an operator-configured identity
+    provider entered through the admin UI. The jwks_uri the addon also
+    offers is no longer a stored field: the application discovers it from
+    the issuer on every sign-in.
+
+    The issuer URL is stored exactly as the addon gives it: since 0.21 the
+    discovery document's ``issuer`` must equal it character for character.
     """
     try:
         issuer = os.environ.get("CLOUDRON_OIDC_ISSUER", "").strip()
@@ -298,7 +314,9 @@ def _sync_cloudron_identity_provider() -> None:
                             enabled=False,
                         ),
                         db,
+                        if_match=str(existing.version),
                     )
+                    db.commit()
                     _log(
                         f"Cloudron OIDC environment variables absent; disabled the "
                         f"existing '{CLOUDRON_IDP_SLUG}' identity provider (not deleted)"
@@ -321,19 +339,25 @@ def _sync_cloudron_identity_provider() -> None:
                 "authorization_endpoint": os.environ.get("CLOUDRON_OIDC_AUTH_ENDPOINT") or None,
                 "token_endpoint": os.environ.get("CLOUDRON_OIDC_TOKEN_ENDPOINT") or None,
                 "userinfo_endpoint": os.environ.get("CLOUDRON_OIDC_PROFILE_ENDPOINT") or None,
-                # Stored on the model for completeness, but note that
-                # auth/identity_providers/service.py's callback handler
-                # (handle_callback) re-derives its own jwks_uri and
-                # expected issuer from a live OIDC discovery fetch against
-                # issuer_url every time; it never reads this stored field
-                # back for ID-token verification. issuer_url therefore has
-                # to be the correct, reachable bare issuer for SSO login to
-                # verify cryptographically, independent of this field.
-                "jwks_uri": os.environ.get("CLOUDRON_OIDC_KEYS_ENDPOINT") or None,
                 "client_id": client_id,
             }
 
+            provider_created = existing is None
             if existing is None:
+                # The behaviour flags of a NEW provider, chosen on purpose (Endurain 0.21 added both):
+                #
+                # * link_by_email=False (upstream's default). A first sign-in whose address matches an
+                #   existing local account would otherwise join that account. A new install has exactly
+                #   one local account, the administrator's, and its address is not a mailbox; linking is
+                #   something an account's owner does from their settings. A Cloudron user without an
+                #   account gets one (signup_sso_enabled below).
+                # * sync_email=True. Cloudron is the authority for who a user is and what their address
+                #   is, and 0.20 already copied it on each sign-in. It only ever copies an address the
+                #   provider marks verified.
+                #
+                # An EXISTING provider is never touched here: the 0.21 migration set its flags to keep
+                # 0.20's behaviour (link_by_email true, sync_email following sync_user_info), and an
+                # administrator may have changed them since.
                 idp_crud.create_identity_provider(
                     idp_schema.IdentityProviderCreate(
                         name=CLOUDRON_IDP_NAME,
@@ -341,54 +365,27 @@ def _sync_cloudron_identity_provider() -> None:
                         provider_type="oidc",
                         scopes="openid profile email",
                         auto_create_users=True,
+                        link_by_email=False,
                         sync_user_info=True,
+                        sync_email=True,
                         client_secret=client_secret,
                         **connection_fields,
                     ),
                     db,
                 )
+                db.commit()
                 _log(f"created the '{CLOUDRON_IDP_SLUG}' identity provider")
-
-                # Creating the provider record is not enough to make it
-                # usable: the login page only offers an SSO button when the
-                # singleton server-settings row has sso_enabled set, and the
-                # column defaults to false. Without this the provider exists,
-                # /api/v1/public/idp lists it, the whole OAuth flow works
-                # when driven by hand, and a human sees a login form with no
-                # SSO button at all. Found on the rig, 2026-08-01.
-                #
-                # Enabled only here, in the branch that CREATES the record,
-                # so it happens on the boot where SSO first becomes
-                # available and never again. An operator who later turns SSO
-                # off in the admin UI stays turned off, which re-asserting it
-                # every boot would silently undo.
-                #
-                # Written as a direct column update rather than through
-                # edit_server_settings(), which re-encrypts
-                # tileserver_api_key on every call: round-tripping the
-                # settings object would double-encrypt a key an operator had
-                # already set, because the read schema carries the stored
-                # ciphertext rather than the plaintext. One boolean, no side
-                # effects. local_login_enabled is deliberately left alone, so
-                # the generated admin account keeps working alongside SSO.
-                settings_row = db.execute(
-                    sqlalchemy.select(server_settings_models.ServerSettings)
-                ).scalars().first()
-                if settings_row is not None and not settings_row.sso_enabled:
-                    settings_row.sso_enabled = True
-                    db.commit()
-                    _log("enabled SSO in server settings; the login page will offer the Cloudron button")
             else:
                 # Only the addon-sourced connection fields above are
                 # refreshed on an existing record. name/provider_type/
-                # scopes/auto_create_users/sync_user_info are deliberately
-                # left alone: an operator may have customised them through
-                # Endurain's own admin UI after the record was first
-                # created, and "idempotent: running twice changes nothing
-                # but refreshed credentials" means this step must not
-                # silently revert that. name/slug still have to be passed
-                # because IdentityProviderUpdate requires them, but they
-                # are set back to their own current values, not changed.
+                # scopes/auto_create_users/link_by_email/sync_* are
+                # deliberately left alone: an operator may have customised
+                # them through Endurain's own admin UI after the record was
+                # first created, and "idempotent: running twice changes
+                # nothing but refreshed credentials" means this step must
+                # not silently revert that. name/slug still have to be
+                # passed because IdentityProviderUpdate requires them, but
+                # they are set back to their own current values, not changed.
                 idp_crud.update_identity_provider(
                     existing.id,
                     idp_schema.IdentityProviderUpdate(
@@ -398,29 +395,35 @@ def _sync_cloudron_identity_provider() -> None:
                         **connection_fields,
                     ),
                     db,
+                    if_match=str(existing.version),
                 )
+                db.commit()
                 _log(
                     f"refreshed the '{CLOUDRON_IDP_SLUG}' identity provider's connection "
                     "details and credentials from the current environment"
                 )
+
+            _enable_sso(db, provider_created)
     except Exception as exc:  # noqa: BLE001 - deliberately broad: this half is fail-soft
         _log(f"Cloudron OIDC provisioning failed (non-fatal, local accounts are unaffected): {type(exc).__name__}")
 
 
 def main() -> None:
-    # Before any query: both parts below load ORM entities whose mappers
-    # reference models this script never imports by name.
-    _import_all_models()
+    # The same start-up upstream's recovery commands use: environment checks, then the platform. A
+    # failure here stops the boot, as it would stop the application itself.
+    core_config.check_required_env_vars()
+    core_config.check_required_dirs()
+    core_logger.setup_main_logger()
+    endurain_cli._start_platform()
+    try:
+        # Fail loud, on purpose: an unguarded call, so a failure's sys.exit(1) propagates straight out
+        # of main() to the process exit code, which start.sh's `set -e` turns into a boot failure.
+        _ensure_first_admin()
 
-    # Fail loud, on purpose: an unguarded call, so a first-run failure's
-    # sys.exit(1) propagates straight out of main() to the process exit
-    # code, which start.sh's `set -e` turns into a boot failure.
-    _neutralise_seeded_admin()
-
-    # Fail soft, on purpose: this call can never raise or exit non-zero
-    # (see its own try/except), so it always runs after Part 1 succeeds
-    # (or is a silent no-op).
-    _sync_cloudron_identity_provider()
+        # Fail soft, on purpose: this call can never raise or exit non-zero (see its own try/except).
+        _sync_cloudron_identity_provider()
+    finally:
+        jasil_lifecycle.shutdown()
 
 
 if __name__ == "__main__":

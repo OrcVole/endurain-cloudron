@@ -1,4 +1,4 @@
-<upstream>0.20.2</upstream>
+<upstream>0.21.2</upstream>
 
 Endurain is a self-hosted fitness tracking platform for endurance sports: running,
 cycling, hiking, swimming, gym work and more. Upload activities as FIT, GPX or TCX
@@ -12,9 +12,9 @@ This package runs Endurain on Cloudron with:
   updates are handled by the platform.
 - Optional Cloudron single sign-on through Endurain's native OpenID Connect support.
   Local accounts keep working either way.
-- The upstream seeded `admin` account is protected on first run: this package replaces
-  the well-known default password with a generated one before the app ever serves a
-  request (see the post-install message).
+- The first administrator is created on first run with a generated password, before the
+  app ever serves a request, so there is no default password and no setup token to find
+  (see the post-install message).
 - Long-lived API keys (an Endurain feature since 0.18.0) let devices and apps such as
   Gadgetbridge, OpenTracks or FitoTrack upload activities directly to your instance.
 

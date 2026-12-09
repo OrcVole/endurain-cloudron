@@ -18,6 +18,7 @@ IMAGE="${1:?usage: test/smoke.sh IMAGE}"
 
 NET=endurain-smoke
 VOLUME=endurain-smoke-data
+SSO_VOLUME=endurain-smoke-sso-data
 APP_CONTAINER=endurain-smoke-app
 PG_CONTAINER=endurain-smoke-pg
 REDIS_CONTAINER=endurain-smoke-redis
@@ -61,7 +62,7 @@ die() {
 cleanup() {
     log "cleaning up"
     podman rm -f "$APP_CONTAINER" "$BOOTSTOP_CONTAINER" "$SSO_CONTAINER" "$PG_CONTAINER" "$REDIS_CONTAINER" >/dev/null 2>&1 || true
-    podman volume rm -f "$VOLUME" >/dev/null 2>&1 || true
+    podman volume rm -f "$VOLUME" "$SSO_VOLUME" >/dev/null 2>&1 || true
     podman network rm -f "$NET" >/dev/null 2>&1 || true
     rm -rf "$SCRATCH_DIR"
 }
@@ -263,6 +264,28 @@ else
     fail "the application process runs as '${python_user:-<not found>}', expected cloudron"
 fi
 
+# --- the package creates the first administrator; nothing is open by default ---
+# Endurain 0.21 seeds no account and prints a one-time setup token instead. This package creates the
+# first administrator itself (provision.py), so on a new install: onboarding is NOT offered (a user
+# exists, so the setup-token page cannot be used to take the instance), admin/admin does not work, and
+# the generated password in /app/data/.secrets/admin-initial-password does.
+onboarding_file="$SCRATCH_DIR/onboarding.json"
+curl -sS -o "$onboarding_file" "$ORIGIN/api/v1/public/onboarding" >/dev/null 2>&1
+if [[ "$(json_field "$onboarding_file" onboarding_required)" =~ ^[Ff]alse$ ]]; then
+    pass "onboarding is not required (the package created the first administrator)"
+else
+    fail "GET /api/v1/public/onboarding says onboarding is still required or did not answer: $(head -c 120 "$onboarding_file" 2>/dev/null)"
+fi
+
+# The manifest's health check path must answer 200 with no headers and no credentials, as the platform sends it.
+health_path="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["healthCheckPath"])' "$REPO_ROOT/CloudronManifest.json" 2>/dev/null || echo UNREADABLE)"
+health_code="$(curl -sS -o /dev/null -w '%{http_code}' "$ORIGIN$health_path" 2>/dev/null)"
+if [[ "$health_code" == "200" ]]; then
+    pass "the manifest healthCheckPath ($health_path) answers 200 with no headers"
+else
+    fail "the manifest healthCheckPath ($health_path) answered $health_code, expected 200"
+fi
+
 # --- admin/admin must fail, the generated password must work ---------------
 bad_login_file="$SCRATCH_DIR/login-bad.json"
 bad_login_status="$(curl -sS -o "$bad_login_file" -w '%{http_code}' \
@@ -271,7 +294,7 @@ bad_login_status="$(curl -sS -o "$bad_login_file" -w '%{http_code}' \
     --data-urlencode 'username=admin' \
     --data-urlencode 'password=admin')"
 if [[ "$bad_login_status" == "401" ]]; then
-    pass "admin/admin login fails with 401 (seeded credential was neutralised)"
+    pass "admin/admin login fails with 401 (there is no default credential)"
 else
     fail "admin/admin login returned $bad_login_status, expected 401"
 fi
@@ -322,9 +345,10 @@ fi
 # Since 0.20 the upload route is POST /activities/upload (the old
 # /activities/create/upload is gone). It answers 202 with an ingestion job;
 # the file is parsed by a durable job, so poll
-# GET /activities/ingestion-jobs/{id} until it ends and only then expect the
-# activity in the list. The list route is GET /activities/users/{user_id} and
-# returns a paginated envelope {items,total,page,num_records,next}.
+# GET /jobs/{id} (0.21: one route for every job kind; the job ends as
+# "succeeded" or "failed") and only then expect the activity in the list. The
+# list route is GET /activities, the caller's own activities, and returns a
+# paginated envelope {items,total,page,num_records,next}.
 upload_file="$SCRATCH_DIR/upload.json"
 upload_status="$(curl -sS -o "$upload_file" -w '%{http_code}' \
     -X POST "$ORIGIN/api/v1/activities/upload" \
@@ -341,21 +365,21 @@ job_id="$(json_field "$upload_file" id)"
 job_state=""
 for _ in $(seq 1 60); do
     job_file="$SCRATCH_DIR/job.json"
-    curl -sS -o "$job_file" "$ORIGIN/api/v1/activities/ingestion-jobs/${job_id}" \
+    curl -sS -o "$job_file" "$ORIGIN/api/v1/jobs/${job_id}" \
         -H "Authorization: Bearer ${access_token}" -H 'X-Client-Type: web' >/dev/null 2>&1
     job_state="$(json_field "$job_file" status)"
-    case "$job_state" in completed|failed) break ;; esac
+    case "$job_state" in succeeded|failed) break ;; esac
     sleep 1
 done
-if [[ "$job_state" == "completed" ]]; then
-    pass "the ingestion job for tiny.gpx completed"
+if [[ "$job_state" == "succeeded" ]]; then
+    pass "the ingestion job for tiny.gpx succeeded"
 else
     fail "the ingestion job for tiny.gpx ended as '${job_state:-<unknown>}' ($(cat "$job_file" 2>/dev/null))"
 fi
 
 list_file="$SCRATCH_DIR/activities.json"
 list_status="$(curl -sS -o "$list_file" -w '%{http_code}' \
-    "$ORIGIN/api/v1/activities/users/${user_id}?page_number=1&num_records=10" \
+    "$ORIGIN/api/v1/activities?page_number=1&num_records=10" \
     -H "Authorization: Bearer ${access_token}" \
     -H 'X-Client-Type: web')"
 activity_count="$(python3 -c "
@@ -479,7 +503,8 @@ log "checking that the oidc addon actually results in SSO being offered"
 if podman exec "$PG_CONTAINER" psql -U "$PG_USER" -d "$PG_DB" -c "CREATE DATABASE ${SSO_DB};" >/dev/null 2>&1; then
     podman run -d --name "$SSO_CONTAINER" \
         --network "$NET" \
-        --read-only --tmpfs /run --tmpfs /run/secrets --tmpfs /tmp --tmpfs /app/data \
+        --read-only --tmpfs /run --tmpfs /run/secrets --tmpfs /tmp \
+        -v "${SSO_VOLUME}:/app/data" \
         -p "${SSO_PORT}:8080" \
         -e CLOUDRON_POSTGRESQL_HOST="$PG_CONTAINER" \
         -e CLOUDRON_POSTGRESQL_PORT=5432 \
@@ -503,7 +528,7 @@ if podman exec "$PG_CONTAINER" psql -U "$PG_USER" -d "$PG_DB" -c "CREATE DATABAS
         -o "$SCRATCH_DIR/sso-about.json" "$sso_origin/api/v1/about" >/dev/null 2>&1; then
 
         settings_file="$SCRATCH_DIR/sso-settings.json"
-        curl -sS -o "$settings_file" "$sso_origin/api/v1/public/server_settings" -H 'X-Client-Type: web' >/dev/null 2>&1
+        curl -sS -o "$settings_file" "$sso_origin/api/v1/public/server-settings" -H 'X-Client-Type: web' >/dev/null 2>&1
         sso_enabled="$(json_field "$settings_file" sso_enabled)"
         local_login="$(json_field "$settings_file" local_login_enabled)"
 
@@ -552,6 +577,45 @@ if podman exec "$PG_CONTAINER" psql -U "$PG_USER" -d "$PG_DB" -c "CREATE DATABAS
             pass "the cloudron identity provider is listed on the public provider endpoint"
         else
             fail "the cloudron provider is not listed: $(head -c 120 "$idp_file" 2>/dev/null)"
+        fi
+
+        # Endurain 0.21 added two switches that decide what a Cloudron sign-in may do. Read them where they
+        # live, in the database, because the public settings route does not carry them all.
+        sql() { podman exec "$PG_CONTAINER" psql -U "$PG_USER" -d "$SSO_DB" -tA -c "$1" 2>/dev/null | tr -d '[:space:]'; }
+        if [[ "$(sql 'SELECT signup_sso_enabled FROM server_settings')" == "t" ]]; then
+            pass "signup_sso_enabled is on, so a Cloudron user without an account can still be created by sign-in"
+        else
+            fail "signup_sso_enabled is not on: a new Cloudron user could not sign in"
+        fi
+        if [[ "$(sql "SELECT link_by_email || ',' || sync_email || ',' || enabled FROM identity_providers WHERE slug='cloudron'")" == "false,true,true" ]]; then
+            pass "the new cloudron provider is enabled, does not link by email and copies the verified email"
+        else
+            fail "cloudron provider flags (link_by_email,sync_email,enabled) are '$(sql "SELECT link_by_email || ',' || sync_email || ',' || enabled FROM identity_providers WHERE slug='cloudron'")', expected false,true,true"
+        fi
+        sso_admin_log="$(podman logs "$SSO_CONTAINER" 2>&1)"
+        if grep -q "created the first administrator 'admin'" <<<"$sso_admin_log"; then
+            pass "the first administrator was created by provisioning"
+        else
+            fail "the log does not show the first administrator being created"
+        fi
+
+        # An administrator's later choice stands: turn the sign-up switch off, restart, and it must stay off.
+        sql "UPDATE server_settings SET signup_sso_enabled = false" >/dev/null
+        podman restart "$SSO_CONTAINER" >/dev/null 2>&1
+        if curl -sS --retry 40 --retry-delay 3 --retry-connrefused --retry-all-errors --fail \
+            -o "$SCRATCH_DIR/sso-about2.json" "$sso_origin/api/v1/about" >/dev/null 2>&1; then
+            if [[ "$(sql 'SELECT signup_sso_enabled FROM server_settings')" == "f" ]]; then
+                pass "an administrator's choice to turn SSO sign-up off survives a restart"
+            else
+                fail "signup_sso_enabled was switched back on by a restart"
+            fi
+            if [[ "$(sql "SELECT count(*) FROM users")" == "1" ]]; then
+                pass "a second boot did not create another user"
+            else
+                fail "a second boot changed the number of users: $(sql 'SELECT count(*) FROM users')"
+            fi
+        else
+            fail "the oidc-enabled container did not come back after a restart"
         fi
     else
         fail "the oidc-enabled container never became healthy, so the SSO checks did not run"

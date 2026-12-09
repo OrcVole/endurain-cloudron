@@ -74,3 +74,10 @@ Standing gate: any future change to `healthCheckPath` must be re-tested against 
 exists for, by wedging the database path deliberately and confirming the check goes red. A health
 check is only worth what it detects, and this one was chosen by observing a real failure rather than
 by reasoning about which endpoint looked tidiest.
+
+## Update, 0.3.0 (Endurain 0.21): the path was renamed
+
+The route is now `GET /api/v1/public/server-settings` (hyphen; 0.20 had an underscore). The manifest's
+`healthCheckPath` follows. Upstream also added `GET /api/v1/health` in 0.20.2: unauthenticated, it checks the
+database and reports the state store, and answers 200 with `degraded` when only the state store is down.
+It would also do the job; the renamed public route was kept as the smallest change.

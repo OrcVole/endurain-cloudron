@@ -4,8 +4,10 @@
    installation and stored in `/app/data/.secrets/admin-initial-password`; open it
    with the Cloudron File manager (Files, `.secrets`, `admin-initial-password`).
 2. Change that password immediately in Endurain under Settings, then delete the file.
+   The account's email address is the placeholder `admin@endurain.example`, which is not a
+   mailbox: change it in your profile if you want password-reset mail.
 
-`<sso>`
+<sso>
 Cloudron single sign-on is wired into Endurain's own OpenID Connect login: use the
 "Cloudron" button on the login page. Accounts created through SSO start as standard
 users; promote them from the admin account if needed. The `admin` account itself stays

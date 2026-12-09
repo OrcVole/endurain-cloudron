@@ -4,6 +4,31 @@ Anonymised. Box-specific detail lives in the maintainer's local notes, not here.
 
 ---
 
+## 2026-12-09: Endurain 0.21.2 (package 0.3.0)
+
+- **Verified from the upstream source (v0.20.2 to v0.21.2), not yet on a box.** The package changed in four
+  places because 0.21 changed under it: the build gate's `SECRET_KEY` placeholder needs 10 distinct
+  characters; `provision.py` imported modules that moved and called functions whose signatures changed (it now
+  starts the platform as upstream's `cli.py` does, and commits itself, because persistence only stages);
+  the first administrator is created by the package (upstream no longer seeds one); and the health path was
+  renamed. Single sign-on sign-up (`signup_sso_enabled`, new, false after migration) is switched on once.
+- **Verified, locally (build and smoke, 2026-12-09).** The first smoke run found that provisioning failed on a new
+  database (`ProgrammingError`): the audit tables of the platform substrate are created by the application's own
+  start-up, after alembic, and staging the first administrator writes an audit row. `provision.py` now runs the
+  application's own idempotent `bootstrap_substrate_schema` under the migration lock first. After that fix: smoke 33
+  PASS, upgrade rehearsal (0.2.2 on 0.20.2 data to 0.3.0) all pass, and the refusal path leaves the database unchanged.
+- **New pre-boot check.** `precheck.py` refuses the update, before any migration, if the database holds users,
+  is at the last 0.20 revision and a 0.20 data migration (1 to 6, 8 to 10) is unfinished. See the
+  CHANGELOG for the rollback floor of 0.21.
+- **Verified locally (PostgreSQL 14, as the Cloudron addon runs; upstream runs 18):** the whole 0.21 chain
+  applies on a new database and on a 0.20.2 database (smoke and upgrade rehearsal, 2026-12-09), activity ids
+  survive the UUID conversion, and the refusal path leaves the database unchanged.
+- **Open on a box:** the single sign-on round trip with Cloudron's claims (the issuer must match exactly, and
+  an unverified email is now refused), and the ordering of the 0.21 file migrations on a volume with real
+  photos.
+
+---
+
 ## 2026-08-01: initial packaging round, recon through local build
 
 Recon at upstream tag v0.19.0, followed by a local compatibility gate and the first

@@ -21,3 +21,11 @@ Most+github@OrcadianVole.com
 # chunk file names carry a content hash that changes every build.
 /app/code/frontend-dist/assets/activities-
 /app/code/frontend-dist/assets/resetPassword-
+
+# 0.3.0 (Endurain 0.21.2): two new upstream chunks. The password-strength scorer bundles a public dictionary of
+# common passwords, names and words, and several ordinary dictionary words in it match identity denylist
+# patterns; the settings chunk carries upstream's Finnish translation with the same five-letter fragment as
+# above. Both found by matching each pattern against the file on 2026-12-09 (matches not repeated here).
+# Upstream's own build output, no estate content. Prefixes, because the hash suffix changes every release.
+/app/code/frontend-dist/assets/passwordScorer-
+/app/code/frontend-dist/assets/settings-

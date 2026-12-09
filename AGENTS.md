@@ -9,7 +9,7 @@ not the docs.**
 
 Endurain is a self-hosted fitness tracking platform (FastAPI backend serving a built
 Vue single-page frontend from one process). This package builds upstream tag
-`v0.19.0` from source onto `cloudron/base` and wires it to Cloudron addons.
+`v0.21.2` from source onto `cloudron/base` and wires it to Cloudron addons.
 
 Topology, all logging to stdout:
 
@@ -70,14 +70,19 @@ Nothing is bundled; no `persistentDirs`, no `backupCommand`.
   `/app/data/.secrets` (0700/0600, re-asserted every boot), delivered to the app via
   its `_FILE` convention through copies in `/run/secrets` (the app's safe-path roots
   do not include `/app/data`). `FERNET_KEY` byte-identity across restart, update and
-  restore is a standing gate. The upstream-seeded `admin/admin` account gets a
-  generated password before first serve, marker-guarded, written to
-  `/app/data/.secrets/admin-initial-password` for the operator.
+  restore is a standing gate. Since 0.21 upstream seeds no account. When no user exists,
+  `provision.py` creates the first administrator (`admin`) through upstream's own
+  `stage_first_admin`, with a generated password written to
+  `/app/data/.secrets/admin-initial-password` for the operator, before serving (upstream's
+  alternative, a one-time setup token in the log, is not used). On an update it keeps the old
+  safety net: a still-live `admin`/`admin` credential is replaced.
 - **PG14 is proven**: the full Alembic chain, boot, health and an authenticated login
   ran against Postgres 14 (2026-08-01, workstation). The addon suffices; no bundled
   Postgres.
-- **Health**: `healthCheckPath /api/v1/about` (unauthenticated, static, on the
-  primary port).
+- **Health**: `healthCheckPath /api/v1/public/server-settings` (unauthenticated, reads one
+  row, so it touches the database: ADR 0004; renamed from `server_settings` in 0.21). The
+  alternative upstream added in 0.20.2 is `/api/v1/health`, which checks the database and the
+  state store.
 - **memoryLimit**: provisional 1.5 GiB; Gate 4 sets the shipped value from
   `memory.stat` anon plus file, not `memory.peak` alone.
 - **Frontend runtime config**: `FRONTEND_DIR=/run/endurain/frontend`, a per-boot
@@ -87,11 +92,11 @@ Nothing is bundled; no `persistentDirs`, no `backupCommand`.
 
 ## Pinned upstream
 
-- `docker.io/cloudron/base:6.0.1@sha256:7b1e729960c3ca312d26e886917ba89483241bba0219ff292858e10d9d5768ee`
-- Endurain `v0.20.2`, commit `712b04ddbcb269109f72661637636251e396b3a5`, AGPL-3.0-or-later,
+- `docker.io/cloudron/base:6.0.2@sha256:3b2c72e405f6e04abd52d22fc285e08710df9e6bdaef3c1850b0c27f00d5bc7b`
+- Endurain `v0.21.2`, commit `9c943b7e6d7689b9087bcdf81e40ec263e5276dd`, AGPL-3.0-or-later,
   from `https://github.com/endurain-project/endurain.git` (upstream moved from Codeberg in 0.19.3)
-- uv `0.12.24` (project-pinned), tarball sha256
-  `b4dfaef47d491a7296981f8374a4595f55dbf84e8937c8ecd2983574d8bb3da6`
+- uv `0.13.9` (project-pinned), tarball sha256
+  `a7fbaff2b9a271d85c1bdb540941090fd1ce011797b4abeb48e4dcd39c2471d5`
 - Node `24.22.1`, builder stage only, from
   `https://nodejs.org/dist/v24.22.1/node-v24.22.1-linux-x64.tar.xz`, tarball sha256
   `6c172a9ab6718f7b801fb5a7bd486af2ee5e32758086a04b84fcce2aa77095e6`. Not supplied by

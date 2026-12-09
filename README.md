@@ -150,14 +150,14 @@ at a pinned tag, onto `cloudron/base`. The build is exercised with rootless `pod
 
 ```bash
 podman build \
-  --build-arg ENDURAIN_VERSION=0.19.0 \
-  --build-arg ENDURAIN_COMMIT=bc88c2a72c286e1dc1eae636ef14550b696c3fe2 \
+  --build-arg ENDURAIN_VERSION=0.21.2 \
+  --build-arg ENDURAIN_COMMIT=9c943b7e6d7689b9087bcdf81e40ec263e5276dd \
   -t endurain-cloudron:local .
 ```
 
 `ENDURAIN_VERSION` and `ENDURAIN_COMMIT` are a pinned pair: the upstream version number, without
 its `v` prefix, matching the manifest's `upstreamVersion`, and the exact commit that version's git
-tag must resolve to. The build clones tag `v${ENDURAIN_VERSION}` from the upstream Codeberg
+tag must resolve to. The build clones tag `v${ENDURAIN_VERSION}` from the upstream GitHub
 repository and verifies the checked-out commit against `ENDURAIN_COMMIT` before doing anything else
 with the tree; a mismatch, for instance a moved or re-tagged release, fails the build rather than
 silently building different code than the one that was reviewed. See [the build-from-source

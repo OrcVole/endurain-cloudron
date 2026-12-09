@@ -115,7 +115,7 @@ chmod 0600 "$SECRET_KEY_PATH" "$FERNET_KEY_PATH"
 # on a previous boot having got it right, which is the assumption this script
 # refuses to make everywhere else. Re-asserted here when present, so a
 # restore that resets ownership cannot leave a readable admin password behind.
-for provisioned in "$DATA/.secrets/.admin-provisioned" "$DATA/.secrets/admin-initial-password"; do
+for provisioned in "$DATA/.secrets/.admin-provisioned" "$DATA/.secrets/admin-initial-password" "$DATA/.secrets/.sso-settings-enabled"; do
     if [[ -e "$provisioned" ]]; then
         chown cloudron:cloudron "$provisioned"
         chmod 0600 "$provisioned"
@@ -374,23 +374,40 @@ fi
 
 chown -R -h cloudron:cloudron "$RUN_DIR/frontend"
 
+# --- the 0.21 upgrade precondition, checked BEFORE anything is migrated ---
+# Endurain 0.21 upgrades only from a 0.20.x install whose data migrations have
+# all finished (the handlers of 1 to 6 and 8 to 10 are gone from 0.21), and
+# nothing in 0.21 can be downgraded: 0.21's revisions 11 to 16 and the step of
+# 10 that retires the data migration rows raise NotImplementedError. precheck.py
+# reads the database and changes nothing; it refuses (exit 2) only for a
+# database that holds users and sits at the last 0.20 revision with a data
+# migration unfinished, or at an older revision. It does not run a check on a
+# database that is already upgraded (the rows it reads no longer exist there).
+log "checking the upgrade precondition (Endurain 0.21 needs the 0.20 data migrations finished)"
+if ! ( cd "$UP/app" && gosu cloudron:cloudron "$VENV_PYTHON" /app/code/precheck.py ); then
+    fail "the update cannot proceed and the database has NOT been changed (see the precheck lines above); restore the pre-update backup or reinstall the previous package version; refusing to start"
+fi
+
 # --- migrations before serve -----------------------------------------------
-# Upstream 0.20 also runs its own schema bootstrap and the data migrations
-# (thumbnails to WebP, media and photo paths to storage keys) inside the
-# application's start-up, before uvicorn opens the port. After a major update
-# the health check therefore fails for a while; that is expected, not a crash.
+# Upstream 0.20 runs its own data migrations (thumbnails to WebP, media and
+# photo paths to storage keys) inside the application's start-up, before
+# uvicorn opens the port; 0.21 additionally runs the file migrations that move
+# stored objects to a new layout, re-encode images and rename files to UUIDs.
+# After a major update the health check therefore fails for a while; that is
+# expected, not a crash.
 log "running database migrations (the application runs further data migrations at its own start-up, before the port opens)"
 if ! ( cd "$UP/app" && gosu cloudron:cloudron "$VENV_PYTHON" -m alembic upgrade head ); then
     fail "alembic upgrade head failed; refusing to start"
 fi
 
-# --- provisioning: first-run admin neutralisation, every-boot OIDC sync ---
+# --- provisioning: first administrator when no user exists, every-boot OIDC sync ---
 log "running provisioning"
 ( cd "$UP/app" && PYTHONPATH="$UP/app" gosu cloudron:cloudron "$VENV_PYTHON" /app/code/provision.py )
-# provision.py exits non-zero only on a first-run admin-neutralisation
-# failure (its Cloudron-OIDC half is fail-soft and never exits non-zero).
-# set -e above turns that non-zero exit straight into a boot failure here,
-# rather than serving with the seeded admin/admin account still live.
+# provision.py exits non-zero when the first administrator cannot be created
+# or the application's start-up checks fail (its Cloudron-OIDC half is
+# fail-soft and never exits non-zero). set -e above turns that non-zero exit
+# straight into a boot failure here, rather than serving an install nobody
+# can sign in to.
 
 # --- serve -------------------------------------------------------------
 case "${LOG_LEVEL:-info}" in

@@ -13,10 +13,10 @@
 # venv/interpreter pair, build the frontend with the base image's own
 # Node 24, and gate all of it before anything is copied forward.
 
-FROM docker.io/cloudron/base:6.0.1@sha256:7b1e729960c3ca312d26e886917ba89483241bba0219ff292858e10d9d5768ee AS builder
+FROM docker.io/cloudron/base:6.0.2@sha256:3b2c72e405f6e04abd52d22fc285e08710df9e6bdaef3c1850b0c27f00d5bc7b AS builder
 
-ARG ENDURAIN_VERSION=0.20.2
-ARG ENDURAIN_COMMIT=712b04ddbcb269109f72661637636251e396b3a5
+ARG ENDURAIN_VERSION=0.21.2
+ARG ENDURAIN_COMMIT=9c943b7e6d7689b9087bcdf81e40ec263e5276dd
 
 # Build-only OS packages. git/curl/ca-certificates/tar fetch and verify
 # upstream and the pinned uv release. The compiler toolchain mirrors
@@ -55,22 +55,22 @@ RUN git clone --depth 1 --branch "v${ENDURAIN_VERSION}" \
     fi \
  && echo "==> verified upstream v${ENDURAIN_VERSION} at commit ${resolved_commit}"
 
-# Fetch uv EXACTLY 0.12.24. backend/pyproject.toml pins
-# [tool.uv] required-version = "0.12.24" and uv refuses to run at all
+# Fetch uv EXACTLY 0.13.9. backend/pyproject.toml pins
+# [tool.uv] required-version = "0.13.9" and uv refuses to run at all
 # inside that tree under any other version, so the build tool itself has
 # to match before anything else happens. The tarball sha256 below was
 # independently reproduced (not merely copied) by downloading this exact
 # URL and hashing it.
 RUN curl -fsSL -o /tmp/uv.tar.gz \
-        https://github.com/astral-sh/uv/releases/download/0.12.24/uv-x86_64-unknown-linux-gnu.tar.gz \
- && echo "b4dfaef47d491a7296981f8374a4595f55dbf84e8937c8ecd2983574d8bb3da6  /tmp/uv.tar.gz" | sha256sum -c - \
+        https://github.com/astral-sh/uv/releases/download/0.13.9/uv-x86_64-unknown-linux-gnu.tar.gz \
+ && echo "a7fbaff2b9a271d85c1bdb540941090fd1ce011797b4abeb48e4dcd39c2471d5  /tmp/uv.tar.gz" | sha256sum -c - \
  && tar -xzf /tmp/uv.tar.gz -C /tmp \
  && install -m 0755 /tmp/uv-x86_64-unknown-linux-gnu/uv /usr/local/bin/uv \
  && install -m 0755 /tmp/uv-x86_64-unknown-linux-gnu/uvx /usr/local/bin/uvx \
  && rm -rf /tmp/uv.tar.gz /tmp/uv-x86_64-unknown-linux-gnu \
  && uv --version \
- && uv --version | grep -q '0\.12\.24' \
-        || { echo "==> build gate failed: uv --version did not report 0.12.24" >&2; exit 1; }
+ && uv --version | grep -q '0\.13\.9' \
+        || { echo "==> build gate failed: uv --version did not report 0.13.9" >&2; exit 1; }
 
 # uv-managed CPython and the synced venv both land under /app/code so the
 # tree copied into the runtime stage is self-contained: every interpreter
@@ -80,6 +80,10 @@ RUN curl -fsSL -o /tmp/uv.tar.gz \
 ENV UV_PYTHON_INSTALL_DIR=/app/code/python \
     UV_PROJECT_ENVIRONMENT=/app/code/venv
 
+# 0.21.2: upstream's backend base image is now python:3.13-alpine@sha256:9ef1a599f863...,
+# which is Python 3.13.18. This package keeps 3.13.13 (same 3.13 minor, so the
+# sitecustomize.py path below holds and nothing in uv.lock needs a newer patch);
+# moving the patch is a separate, deliberate change.
 # PYTHON_VERSION resolved out of band from upstream's own pinned backend
 # base image (docker/Dockerfile: python:3.13-alpine@sha256:420cd0bf0f3998
 # 275875e02ecd5808168cf0843cbb4d3c536432f729247b2acc), via
@@ -168,9 +172,9 @@ RUN test -s /app/code/frontend-dist/index.html \
 
 # -----------------------------------------------------------------------
 # Runtime stage.
-FROM docker.io/cloudron/base:6.0.1@sha256:7b1e729960c3ca312d26e886917ba89483241bba0219ff292858e10d9d5768ee
+FROM docker.io/cloudron/base:6.0.2@sha256:3b2c72e405f6e04abd52d22fc285e08710df9e6bdaef3c1850b0c27f00d5bc7b
 
-ARG ENDURAIN_VERSION=0.20.2
+ARG ENDURAIN_VERSION=0.21.2
 ENV ENDURAIN_VERSION=${ENDURAIN_VERSION}
 
 # Package revision, baked in so a RUNNING container can say which build it
@@ -197,10 +201,11 @@ COPY --from=builder /app/code/frontend-dist /app/code/frontend-dist
 
 COPY start.sh /app/code/start.sh
 COPY provision.py /app/code/provision.py
+COPY precheck.py /app/code/precheck.py
 COPY mailhost.py /app/code/mailhost.py
 COPY mailtls.py /app/code/venv/lib/python3.13/site-packages/sitecustomize.py
 RUN chmod 0755 /app/code/start.sh \
- && chmod 0644 /app/code/provision.py /app/code/mailhost.py /app/code/venv/lib/python3.13/site-packages/sitecustomize.py
+ && chmod 0644 /app/code/provision.py /app/code/precheck.py /app/code/mailhost.py /app/code/venv/lib/python3.13/site-packages/sitecustomize.py
 
 # Runtime-stage import gate: proves the copied venv/python pair still
 # resolves and imports correctly on this stage, outside the builder, with
@@ -226,7 +231,7 @@ RUN /app/code/venv/bin/python -c "import fastapi, sqlalchemy, alembic, psycopg, 
 # the redis addon present, not a fault.
 RUN set -eu; \
     export DB_PASSWORD=build-gate-placeholder; \
-    export SECRET_KEY=0000000000000000000000000000000000000000000000000000000000000000; \
+    export SECRET_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef; \
     export FERNET_KEY="$(/app/code/venv/bin/python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())')"; \
     export ENDURAIN_HOST=http://localhost:8080 ENVIRONMENT=production; \
     export BACKEND_DIR=/app/code/upstream/backend; \

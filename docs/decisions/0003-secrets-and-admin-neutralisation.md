@@ -125,3 +125,18 @@ reset itself" should be treated as a bug in the marker check, not as expected be
 investigated as such. Every boot also does slightly more work, re-asserting ownership and modes on
 `/app/data/.secrets` and refreshing the `/run/secrets` copies, in exchange for the package never
 trusting that a previous boot left the filesystem the way it expects.
+
+## Update, 0.3.0 (Endurain 0.21): the first administrator is created, not neutralised
+
+Endurain 0.21 removed the seeded `admin` / `admin` account. A fresh database now holds no user, and
+upstream's way in is a one-time setup token printed in the log, valid for 24 hours. This package keeps its
+promise that the operator reads the first password from `/app/data/.secrets/admin-initial-password`
+(the post-install message says so), so `provision.py` creates the first administrator itself when no user
+exists, through upstream's own `stage_first_admin` and its password generator, and writes the file before
+committing the account. The file is re-created on the next boot if the commit failed. Failure is fatal.
+On an update, where users already exist, the old test remains: a still-live `admin` / `admin` credential
+(a database restored from before neutralisation) is replaced. The administrator's address is a
+documentation-only placeholder, `admin@endurain.example`, which is not a mailbox and which no Cloudron
+user can hold; the Cloudron provider created by this package does not link accounts by email, so no
+single sign-on identity can join the administrator by presenting that address. Change it in the profile
+to receive password-reset mail.
